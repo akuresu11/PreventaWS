@@ -6,10 +6,13 @@ Ejecutar desde la raiz del proyecto:
 Cada prueba usa una base SQLite temporal nueva, asi que no toca preventa.db.
 """
 import os
+import shutil
+import sqlite3
 import sys
 import tempfile
 import threading
 import unittest
+from contextlib import closing
 
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, RAIZ)
@@ -20,8 +23,8 @@ from app import app  # noqa: E402
 
 class BaseAPI(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.db = os.path.join(self.tmp.name, "prueba.db")
+        self.tmp = tempfile.mkdtemp(prefix="preventa_")
+        self.db = os.path.join(self.tmp, "prueba.db")
         init_db.main(self.db)
         app.config["DATABASE"] = self.db
         app.testing = False  # errores reales en JSON, no excepciones propagadas
@@ -31,7 +34,9 @@ class BaseAPI(unittest.TestCase):
         self.adm = self.token("admin", "admin123")
 
     def tearDown(self):
-        self.tmp.cleanup()
+        # en Windows un archivo abierto no se puede borrar; no se debe marcar
+        # la prueba como error por la limpieza de la carpeta temporal
+        shutil.rmtree(self.tmp, ignore_errors=True)
 
     def token(self, usuario, password):
         r = self.c.post("/auth/login", json={"usuario": usuario, "password": password})
@@ -63,9 +68,8 @@ class TestAutenticacion(BaseAPI):
         self.assertErrorJSON(self.c.get("/categorias", headers={"Authorization": "Bearer abc"}), 401)
 
     def test_contrasenas_no_en_texto_plano(self):
-        import sqlite3
-        guardada = sqlite3.connect(self.db).execute(
-            "SELECT password FROM clientes WHERE usuario = 'admin'").fetchone()[0]
+        with closing(sqlite3.connect(self.db)) as con:  # cerrar evita bloquear el archivo en Windows
+            guardada = con.execute("SELECT password FROM clientes WHERE usuario = 'admin'").fetchone()[0]
         self.assertNotEqual(guardada, "admin123")
 
 
@@ -91,9 +95,10 @@ class TestCatalogo(BaseAPI):
     def test_imagen_se_puede_descargar(self):
         url = self.c.get("/productos/1", headers=self.cli).get_json()["imagen_url"]
         r = self.c.get(url.replace("http://localhost", ""))
+        self.addCleanup(r.close)  # se cierra aunque falle una verificacion
         self.assertEqual(r.status_code, 200)
-        self.assertEqual(r.mimetype, "image/jpeg")
-        r.close()
+        # Windows puede reportar los .jpg como image/pjpeg segun su registro
+        self.assertIn(r.mimetype, ("image/jpeg", "image/pjpeg"))
 
 
 class TestProductosAdmin(BaseAPI):
