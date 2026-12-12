@@ -60,11 +60,31 @@ python app.py
 
 Todas las rutas, salvo `/` y `/auth/login`, requieren la cabecera `Authorization: Bearer <token>`.
 
-## Pruebas con Postman
+## Pruebas
+
+### Pruebas automáticas
+
+`tests/test_api.py` contiene 34 pruebas con `unittest` (biblioteca estándar, sin dependencias extra). Cubren autenticación, catálogo, CRUD de productos, carrito, pedidos, permisos, errores y pedidos simultáneos. Cada prueba usa una base temporal y no modifica `preventa.db`.
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+### Postman
 
 1. Ejecuta `python init_db.py` para partir de datos limpios.
 2. Importa `PreventaWS.postman_collection.json` en Postman.
-3. Ejecuta la colección completa con *Run collection*.
+3. Ejecuta la colección completa con *Run collection*. Se puede correr varias veces seguidas.
+
+## Configuración
+
+| Variable de entorno | Uso | Valor por defecto |
+| --- | --- | --- |
+| `PREVENTA_SECRET_KEY` | Clave para firmar los JWT | clave de desarrollo (cámbiala fuera de clase) |
+| `PREVENTA_DB` | Ruta de la base SQLite | `preventa.db` |
+| `FLASK_DEBUG` | `1` activa el modo depuración | apagado |
+
+Las imágenes de los productos están en `static/img/` y se sirven en `/static/img/<archivo>`. Cada producto incluye `imagen_url` con la dirección completa. Las imágenes actuales son de muestra: se pueden reemplazar por fotografías reales con el mismo nombre de archivo.
 
 ## Equipo
 
