@@ -34,6 +34,18 @@ def get_db():
     return g.db
 
 
+def iniciar_transaccion(db):
+    """Abre una transaccion con bloqueo de escritura (BEGIN IMMEDIATE).
+
+    Asi, entre revisar las existencias y descontarlas ninguna otra peticion
+    puede modificar el inventario: dos pedidos simultaneos no pueden vender
+    mas unidades de las que hay. Si la peticion termina sin commit, al cerrar
+    la conexion SQLite deshace los cambios.
+    """
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
+
+
 @app.teardown_appcontext
 def close_db(_exc):
     db = g.pop("db", None)
@@ -403,6 +415,7 @@ def obtener_pedido_propio(db, pedido_id):
 @token_requerido
 def crear_pedido():
     db = get_db()
+    iniciar_transaccion(db)
     datos = request.get_json(silent=True) or {}
     referencia = datos.get("referencia")
     if referencia:
@@ -421,7 +434,7 @@ def crear_pedido():
     total = round(sum(a["subtotal"] for a in articulos), 2)
     cur = db.execute(
         "INSERT INTO pedidos (cliente_id, fecha, estado, total, referencia) VALUES (?, ?, 'confirmado', ?, ?)",
-        (g.cliente_id, datetime.datetime.now().isoformat(timespec="seconds"), total, referencia),
+        (g.cliente_id, datetime.datetime.now().astimezone().isoformat(timespec="seconds"), total, referencia),
     )
     pedido_id = cur.lastrowid
     for a in articulos:
@@ -440,9 +453,13 @@ def crear_pedido():
 @token_requerido
 def historial_pedidos():
     db = get_db()
-    filas = db.execute(
-        "SELECT id FROM pedidos WHERE cliente_id = ? ORDER BY id DESC", (g.cliente_id,)
-    ).fetchall()
+    if g.rol == "admin":
+        # el administrador consulta los pedidos de todos los clientes para surtirlos
+        filas = db.execute("SELECT id FROM pedidos ORDER BY id DESC").fetchall()
+    else:
+        filas = db.execute(
+            "SELECT id FROM pedidos WHERE cliente_id = ? ORDER BY id DESC", (g.cliente_id,)
+        ).fetchall()
     return jsonify([pedido_completo(db, f["id"]) for f in filas])
 
 
@@ -461,6 +478,7 @@ def detalle_pedido(pedido_id):
 @token_requerido
 def modificar_pedido(pedido_id):
     db = get_db()
+    iniciar_transaccion(db)
     ped, err = obtener_pedido_propio(db, pedido_id)
     if err:
         return err
@@ -512,6 +530,7 @@ def modificar_pedido(pedido_id):
 @token_requerido
 def cancelar_pedido(pedido_id):
     db = get_db()
+    iniciar_transaccion(db)
     ped, err = obtener_pedido_propio(db, pedido_id)
     if err:
         return err
