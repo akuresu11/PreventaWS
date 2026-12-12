@@ -1,0 +1,16 @@
+# Base de datos local (se genera con init_db.py)
+*.db
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Variables de entorno locales
+.env
+
+# Editores y sistema
+.vscode/
+.idea/
+.DS_Store

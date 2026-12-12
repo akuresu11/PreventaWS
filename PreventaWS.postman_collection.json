@@ -1,7 +1,8 @@
 {
   "info": {
     "name": "PreventaWS - Pruebas Etapa 3",
-    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "Pruebas de PreventaWS (etapa 3). Ejecutar `python init_db.py` antes de la primera corrida. La coleccion se puede ejecutar varias veces seguidas: la referencia del pedido es unica en cada corrida."
   },
   "variable": [
     {
@@ -69,7 +70,8 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test('Codigo 200', () => pm.response.to.have.status(200));",
-                  "pm.collectionVariables.set('token_cliente', pm.response.json().token);"
+                  "pm.collectionVariables.set('token_cliente', pm.response.json().token);",
+                  "pm.test('Devuelve un token JWT', () => pm.expect(pm.response.json().token.split('.')).to.have.lengthOf(3));"
                 ]
               }
             }
@@ -241,7 +243,8 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test('Codigo 200', () => pm.response.to.have.status(200));"
+                  "pm.test('Codigo 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Todos los productos son de la categoria 2', () => pm.response.json().forEach(p => pm.expect(p.categoria_id).to.eql(2)));"
                 ]
               }
             }
@@ -366,7 +369,11 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test('Codigo 200', () => pm.response.to.have.status(200));"
+                  "pm.test('Codigo 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Incluye los campos del planteamiento', () => {",
+                  "  const p = pm.response.json();",
+                  "  ['nombre','marca','imagen','imagen_url','precio','existencias','presentacion'].forEach(c => pm.expect(p).to.have.property(c));",
+                  "});"
                 ]
               }
             }
@@ -455,7 +462,8 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test('Codigo 200', () => pm.response.to.have.status(200));"
+                  "pm.test('Codigo 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Precio actualizado', () => pm.expect(pm.response.json().precio).to.eql(465.5));"
                 ]
               }
             }
@@ -728,7 +736,12 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test('Codigo 200', () => pm.response.to.have.status(200));"
+                  "pm.test('Codigo 200', () => pm.response.to.have.status(200));",
+                  "pm.test('El total es la suma de los subtotales', () => {",
+                  "  const c = pm.response.json();",
+                  "  const suma = c.articulos.reduce((s, a) => s + a.subtotal, 0);",
+                  "  pm.expect(c.total).to.be.closeTo(suma, 0.01);",
+                  "});"
                 ]
               }
             }
@@ -875,7 +888,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"referencia\": \"OP-0001\"\n}",
+              "raw": "{\n  \"referencia\": \"OP-{{$timestamp}}\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -890,7 +903,12 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test('Codigo 201', () => pm.response.to.have.status(201));",
-                  "pm.collectionVariables.set('pedido_id', pm.response.json().id);"
+                  "pm.collectionVariables.set('pedido_id', pm.response.json().id);",
+                  "pm.test('Pedido confirmado con articulos', () => {",
+                  "  const p = pm.response.json();",
+                  "  pm.expect(p.estado).to.eql('confirmado');",
+                  "  pm.expect(p.articulos.length).to.be.above(0);",
+                  "});"
                 ]
               }
             }
@@ -1024,6 +1042,59 @@
           ]
         },
         {
+          "name": "UPDATE con producto repetido (400)",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/pedidos/{{pedido_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "pedidos",
+                "{{pedido_id}}"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token_cliente}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"articulos\": [\n    { \"producto_id\": 1, \"cantidad\": 1 },\n    { \"producto_id\": 1, \"cantidad\": 1 }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Codigo 400', () => pm.response.to.have.status(400));",
+                  "pm.test('Error en JSON', () => pm.expect(pm.response.json().codigo).to.eql(400));"
+                ]
+              }
+            }
+          ]
+        },
+        {
           "name": "DELETE - cancelar pedido",
           "request": {
             "method": "DELETE",
@@ -1055,7 +1126,8 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test('Codigo 200', () => pm.response.to.have.status(200));"
+                  "pm.test('Codigo 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Estado cancelado', () => pm.expect(pm.response.json().estado).to.eql('cancelado'));"
                 ]
               }
             }

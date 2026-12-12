@@ -6,18 +6,21 @@ Proyecto integrador, etapa 3 - Tecnologia de Construccion de Servicios Web
 Lenguaje: Python 3 + Flask | Base de datos: SQLite | Formato: JSON | Auth: JWT
 """
 import datetime
+import os
 import sqlite3
 from functools import wraps
 
 import jwt
 from flask import Flask, g, jsonify, request
+from werkzeug.security import check_password_hash
 
 app = Flask(__name__)
-app.config["SECRET_KEY"] = "cambiar-esta-clave-en-produccion"
-app.config["JSON_AS_ASCII"] = False
+# La clave y la ruta de la base se leen de variables de entorno; los valores
+# por defecto solo sirven para desarrollo local.
+app.config["SECRET_KEY"] = os.environ.get("PREVENTA_SECRET_KEY", "clave-solo-para-desarrollo-local")
+app.config["DATABASE"] = os.environ.get("PREVENTA_DB", "preventa.db")
 app.json.ensure_ascii = False
 app.json.sort_keys = False
-DATABASE = "preventa.db"
 
 
 # ----------------------------------------------------------------------
@@ -25,10 +28,22 @@ DATABASE = "preventa.db"
 # ----------------------------------------------------------------------
 def get_db():
     if "db" not in g:
-        g.db = sqlite3.connect(DATABASE)
+        g.db = sqlite3.connect(app.config["DATABASE"])
         g.db.row_factory = sqlite3.Row
         g.db.execute("PRAGMA foreign_keys = ON")
     return g.db
+
+
+def iniciar_transaccion(db):
+    """Abre una transaccion con bloqueo de escritura (BEGIN IMMEDIATE).
+
+    Asi, entre revisar las existencias y descontarlas ninguna otra peticion
+    puede modificar el inventario: dos pedidos simultaneos no pueden vender
+    mas unidades de las que hay. Si la peticion termina sin commit, al cerrar
+    la conexion SQLite deshace los cambios.
+    """
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
 
 
 @app.teardown_appcontext
@@ -57,6 +72,45 @@ def no_encontrado(_e):
 @app.errorhandler(405)
 def metodo_no_permitido(_e):
     return error(405, "Metodo HTTP no permitido para este recurso")
+
+
+@app.errorhandler(400)
+def peticion_invalida(_e):
+    return error(400, "Peticion mal formada")
+
+
+@app.errorhandler(sqlite3.IntegrityError)
+def violacion_integridad(_e):
+    # una restriccion de la base (llave, NOT NULL, CHECK) rechazo la operacion:
+    # se deshace la transaccion y se responde en JSON en lugar de un 500 en HTML
+    db = g.get("db")
+    if db is not None:
+        db.rollback()
+    return error(409, "La operacion viola una restriccion de integridad de los datos")
+
+
+@app.errorhandler(500)
+def error_interno(_e):
+    db = g.get("db")
+    if db is not None:
+        db.rollback()
+    return error(500, "Error interno del servidor")
+
+
+# ----------------------------------------------------------------------
+# Validacion de tipos
+# ----------------------------------------------------------------------
+def es_entero(valor):
+    """En Python True/False son int; aqui no se aceptan como numeros."""
+    return isinstance(valor, int) and not isinstance(valor, bool)
+
+
+def es_numero(valor):
+    return isinstance(valor, (int, float)) and not isinstance(valor, bool)
+
+
+def es_texto(valor):
+    return isinstance(valor, str) and valor.strip() != ""
 
 
 # ----------------------------------------------------------------------
@@ -96,10 +150,9 @@ def login():
     password = datos.get("password")
     if not usuario or not password:
         return error(400, "Se requieren usuario y password")
-    cliente = get_db().execute(
-        "SELECT * FROM clientes WHERE usuario = ? AND password = ?", (usuario, password)
-    ).fetchone()
-    if cliente is None:
+    cliente = get_db().execute("SELECT * FROM clientes WHERE usuario = ?", (usuario,)).fetchone()
+    # la contrasena se compara contra su hash; nunca se guarda en texto plano
+    if cliente is None or not check_password_hash(cliente["password"], str(password)):
         return error(401, "Credenciales incorrectas")
     token = jwt.encode(
         {
@@ -135,7 +188,7 @@ def productos_por_categoria(cat_id):
     if db.execute("SELECT 1 FROM categorias WHERE id = ?", (cat_id,)).fetchone() is None:
         return error(404, "La categoria no existe")
     filas = db.execute("SELECT * FROM productos WHERE categoria_id = ?", (cat_id,)).fetchall()
-    return jsonify([dict(f) for f in filas])
+    return jsonify([producto_json(f) for f in filas])
 
 
 CAMPOS_PRODUCTO = ["nombre", "marca", "imagen", "precio", "existencias", "presentacion", "categoria_id"]
@@ -146,11 +199,39 @@ def validar_producto(datos, parcial=False):
         faltan = [c for c in CAMPOS_PRODUCTO if c not in datos]
         if faltan:
             return "Faltan campos: " + ", ".join(faltan)
-    if "precio" in datos and (not isinstance(datos["precio"], (int, float)) or datos["precio"] <= 0):
+    for campo in ("nombre", "marca", "presentacion"):
+        if campo in datos and not es_texto(datos[campo]):
+            return f"El campo {campo} debe ser un texto no vacio"
+    if "imagen" in datos and datos["imagen"] is not None and not isinstance(datos["imagen"], str):
+        return "El campo imagen debe ser texto"
+    if "precio" in datos and (not es_numero(datos["precio"]) or datos["precio"] <= 0):
         return "El precio debe ser un numero mayor que cero"
-    if "existencias" in datos and (not isinstance(datos["existencias"], int) or datos["existencias"] < 0):
+    if "existencias" in datos and (not es_entero(datos["existencias"]) or datos["existencias"] < 0):
         return "Las existencias deben ser un entero mayor o igual a cero"
+    if "categoria_id" in datos and not es_entero(datos["categoria_id"]):
+        return "El campo categoria_id debe ser un entero"
     return None
+
+
+def producto_json(row):
+    """Producto con la URL completa de su imagen, lista para que la app Android la cargue.
+
+    Las imagenes viven en static/ (p. ej. static/img/arroz.jpg) y Flask las sirve en
+    /static/<ruta>. Si el campo imagen ya es una URL absoluta, se respeta tal cual.
+    """
+    prod = dict(row)
+    imagen = prod.get("imagen")
+    if not imagen:
+        prod["imagen_url"] = None
+    elif imagen.startswith(("http://", "https://")):
+        prod["imagen_url"] = imagen
+    else:
+        prod["imagen_url"] = request.host_url + "static/" + imagen.lstrip("/")
+    return prod
+
+
+def categoria_existe(db, cat_id):
+    return db.execute("SELECT 1 FROM categorias WHERE id = ?", (cat_id,)).fetchone() is not None
 
 
 # CREATE
@@ -165,7 +246,7 @@ def crear_producto():
     if problema:
         return error(400, problema)
     db = get_db()
-    if db.execute("SELECT 1 FROM categorias WHERE id = ?", (datos["categoria_id"],)).fetchone() is None:
+    if not categoria_existe(db, datos["categoria_id"]):
         return error(404, "La categoria indicada no existe")
     cur = db.execute(
         "INSERT INTO productos (nombre, marca, imagen, precio, existencias, presentacion, categoria_id) "
@@ -174,7 +255,7 @@ def crear_producto():
     )
     db.commit()
     nuevo = db.execute("SELECT * FROM productos WHERE id = ?", (cur.lastrowid,)).fetchone()
-    return jsonify(dict(nuevo)), 201
+    return jsonify(producto_json(nuevo)), 201
 
 
 # READ (lista y detalle)
@@ -182,7 +263,7 @@ def crear_producto():
 @token_requerido
 def listar_productos():
     filas = get_db().execute("SELECT * FROM productos ORDER BY id").fetchall()
-    return jsonify([dict(f) for f in filas])
+    return jsonify([producto_json(f) for f in filas])
 
 
 @app.get("/productos/<int:prod_id>")
@@ -191,7 +272,7 @@ def detalle_producto(prod_id):
     prod = get_db().execute("SELECT * FROM productos WHERE id = ?", (prod_id,)).fetchone()
     if prod is None:
         return error(404, "El producto no existe")
-    return jsonify(dict(prod))
+    return jsonify(producto_json(prod))
 
 
 # UPDATE
@@ -211,11 +292,13 @@ def actualizar_producto(prod_id):
     cambios = {c: datos[c] for c in CAMPOS_PRODUCTO if c in datos}
     if not cambios:
         return error(400, "No se envio ningun campo para actualizar")
+    if "categoria_id" in cambios and not categoria_existe(db, cambios["categoria_id"]):
+        return error(404, "La categoria indicada no existe")
     asignaciones = ", ".join(f"{c} = ?" for c in cambios)
     db.execute(f"UPDATE productos SET {asignaciones} WHERE id = ?", (*cambios.values(), prod_id))
     db.commit()
     prod = db.execute("SELECT * FROM productos WHERE id = ?", (prod_id,)).fetchone()
-    return jsonify(dict(prod))
+    return jsonify(producto_json(prod))
 
 
 # DELETE
@@ -261,7 +344,7 @@ def agregar_al_carrito():
     datos = request.get_json(silent=True) or {}
     prod_id = datos.get("producto_id")
     cantidad = datos.get("cantidad")
-    if not isinstance(prod_id, int) or not isinstance(cantidad, int) or cantidad <= 0:
+    if not es_entero(prod_id) or not es_entero(cantidad) or cantidad <= 0:
         return error(400, "Se requieren producto_id y cantidad enteros (cantidad > 0)")
     db = get_db()
     prod = db.execute("SELECT * FROM productos WHERE id = ?", (prod_id,)).fetchone()
@@ -287,7 +370,7 @@ def agregar_al_carrito():
 def cambiar_cantidad(prod_id):
     datos = request.get_json(silent=True) or {}
     cantidad = datos.get("cantidad")
-    if not isinstance(cantidad, int) or cantidad <= 0:
+    if not es_entero(cantidad) or cantidad <= 0:
         return error(400, "La cantidad debe ser un entero mayor que cero")
     db = get_db()
     if db.execute(
@@ -349,6 +432,7 @@ def obtener_pedido_propio(db, pedido_id):
 @token_requerido
 def crear_pedido():
     db = get_db()
+    iniciar_transaccion(db)
     datos = request.get_json(silent=True) or {}
     referencia = datos.get("referencia")
     if referencia:
@@ -367,7 +451,7 @@ def crear_pedido():
     total = round(sum(a["subtotal"] for a in articulos), 2)
     cur = db.execute(
         "INSERT INTO pedidos (cliente_id, fecha, estado, total, referencia) VALUES (?, ?, 'confirmado', ?, ?)",
-        (g.cliente_id, datetime.datetime.now().isoformat(timespec="seconds"), total, referencia),
+        (g.cliente_id, datetime.datetime.now().astimezone().isoformat(timespec="seconds"), total, referencia),
     )
     pedido_id = cur.lastrowid
     for a in articulos:
@@ -386,9 +470,13 @@ def crear_pedido():
 @token_requerido
 def historial_pedidos():
     db = get_db()
-    filas = db.execute(
-        "SELECT id FROM pedidos WHERE cliente_id = ? ORDER BY id DESC", (g.cliente_id,)
-    ).fetchall()
+    if g.rol == "admin":
+        # el administrador consulta los pedidos de todos los clientes para surtirlos
+        filas = db.execute("SELECT id FROM pedidos ORDER BY id DESC").fetchall()
+    else:
+        filas = db.execute(
+            "SELECT id FROM pedidos WHERE cliente_id = ? ORDER BY id DESC", (g.cliente_id,)
+        ).fetchall()
     return jsonify([pedido_completo(db, f["id"]) for f in filas])
 
 
@@ -407,6 +495,7 @@ def detalle_pedido(pedido_id):
 @token_requerido
 def modificar_pedido(pedido_id):
     db = get_db()
+    iniciar_transaccion(db)
     ped, err = obtener_pedido_propio(db, pedido_id)
     if err:
         return err
@@ -416,6 +505,14 @@ def modificar_pedido(pedido_id):
     nuevos = datos.get("articulos")
     if not isinstance(nuevos, list) or not nuevos:
         return error(400, "Se requiere una lista 'articulos' con producto_id y cantidad")
+    # validar la forma de cada articulo antes de tocar el inventario
+    vistos = set()
+    for art in nuevos:
+        if not isinstance(art, dict) or not es_entero(art.get("producto_id")) or not es_entero(art.get("cantidad")):
+            return error(400, "Cada articulo debe ser un objeto con producto_id y cantidad enteros")
+        if art["producto_id"] in vistos:
+            return error(400, f"El producto {art['producto_id']} esta repetido; indique una sola linea con la cantidad total")
+        vistos.add(art["producto_id"])
     # devolver al inventario lo apartado por el pedido anterior
     anteriores = db.execute("SELECT producto_id, cantidad FROM pedido_detalle WHERE pedido_id = ?", (pedido_id,)).fetchall()
     for a in anteriores:
@@ -450,6 +547,7 @@ def modificar_pedido(pedido_id):
 @token_requerido
 def cancelar_pedido(pedido_id):
     db = get_db()
+    iniciar_transaccion(db)
     ped, err = obtener_pedido_propio(db, pedido_id)
     if err:
         return err
@@ -464,5 +562,7 @@ def cancelar_pedido(pedido_id):
 
 
 if __name__ == "__main__":
-    # host 0.0.0.0 permite que otros equipos de la red LAN consuman el servicio
-    app.run(host="0.0.0.0", port=5000, debug=True)
+    # host 0.0.0.0 permite que otros equipos de la red LAN (p. ej. el telefono Android)
+    # consuman el servicio. El modo debug queda apagado salvo que se pida con
+    # FLASK_DEBUG=1, porque expone el depurador interactivo a toda la red.
+    app.run(host="0.0.0.0", port=5000, debug=os.environ.get("FLASK_DEBUG") == "1")

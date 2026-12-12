@@ -5,7 +5,9 @@ Ejecutar una sola vez (o cada vez que se quiera reiniciar los datos):
 import os
 import sqlite3
 
-DB = "preventa.db"
+from werkzeug.security import generate_password_hash
+
+DB = os.environ.get("PREVENTA_DB", "preventa.db")
 
 ESQUEMA = """
 CREATE TABLE clientes (
@@ -76,12 +78,16 @@ PRODUCTOS = [
 ]
 
 
-def main():
-    if os.path.exists(DB):
-        os.remove(DB)
-    con = sqlite3.connect(DB)
+def main(db_path=DB):
+    if os.path.exists(db_path):
+        os.remove(db_path)
+    con = sqlite3.connect(db_path)
     con.executescript(ESQUEMA)
-    con.executemany("INSERT INTO clientes (nombre, usuario, password, rol) VALUES (?, ?, ?, ?)", CLIENTES)
+    # las contrasenas se guardan como hash (PBKDF2/scrypt de Werkzeug), no en texto plano
+    con.executemany(
+        "INSERT INTO clientes (nombre, usuario, password, rol) VALUES (?, ?, ?, ?)",
+        [(n, u, generate_password_hash(p), r) for n, u, p, r in CLIENTES],
+    )
     con.executemany("INSERT INTO categorias (nombre) VALUES (?)", [(c,) for c in CATEGORIAS])
     con.executemany(
         "INSERT INTO productos (nombre, marca, imagen, precio, existencias, presentacion, categoria_id) "
@@ -90,7 +96,7 @@ def main():
     )
     con.commit()
     con.close()
-    print("Base de datos creada: preventa.db")
+    print(f"Base de datos creada: {db_path}")
 
 
 if __name__ == "__main__":
