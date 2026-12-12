@@ -62,6 +62,45 @@ def metodo_no_permitido(_e):
     return error(405, "Metodo HTTP no permitido para este recurso")
 
 
+@app.errorhandler(400)
+def peticion_invalida(_e):
+    return error(400, "Peticion mal formada")
+
+
+@app.errorhandler(sqlite3.IntegrityError)
+def violacion_integridad(_e):
+    # una restriccion de la base (llave, NOT NULL, CHECK) rechazo la operacion:
+    # se deshace la transaccion y se responde en JSON en lugar de un 500 en HTML
+    db = g.get("db")
+    if db is not None:
+        db.rollback()
+    return error(409, "La operacion viola una restriccion de integridad de los datos")
+
+
+@app.errorhandler(500)
+def error_interno(_e):
+    db = g.get("db")
+    if db is not None:
+        db.rollback()
+    return error(500, "Error interno del servidor")
+
+
+# ----------------------------------------------------------------------
+# Validacion de tipos
+# ----------------------------------------------------------------------
+def es_entero(valor):
+    """En Python True/False son int; aqui no se aceptan como numeros."""
+    return isinstance(valor, int) and not isinstance(valor, bool)
+
+
+def es_numero(valor):
+    return isinstance(valor, (int, float)) and not isinstance(valor, bool)
+
+
+def es_texto(valor):
+    return isinstance(valor, str) and valor.strip() != ""
+
+
 # ----------------------------------------------------------------------
 # Autenticacion con JWT
 # ----------------------------------------------------------------------
@@ -148,11 +187,22 @@ def validar_producto(datos, parcial=False):
         faltan = [c for c in CAMPOS_PRODUCTO if c not in datos]
         if faltan:
             return "Faltan campos: " + ", ".join(faltan)
-    if "precio" in datos and (not isinstance(datos["precio"], (int, float)) or datos["precio"] <= 0):
+    for campo in ("nombre", "marca", "presentacion"):
+        if campo in datos and not es_texto(datos[campo]):
+            return f"El campo {campo} debe ser un texto no vacio"
+    if "imagen" in datos and datos["imagen"] is not None and not isinstance(datos["imagen"], str):
+        return "El campo imagen debe ser texto"
+    if "precio" in datos and (not es_numero(datos["precio"]) or datos["precio"] <= 0):
         return "El precio debe ser un numero mayor que cero"
-    if "existencias" in datos and (not isinstance(datos["existencias"], int) or datos["existencias"] < 0):
+    if "existencias" in datos and (not es_entero(datos["existencias"]) or datos["existencias"] < 0):
         return "Las existencias deben ser un entero mayor o igual a cero"
+    if "categoria_id" in datos and not es_entero(datos["categoria_id"]):
+        return "El campo categoria_id debe ser un entero"
     return None
+
+
+def categoria_existe(db, cat_id):
+    return db.execute("SELECT 1 FROM categorias WHERE id = ?", (cat_id,)).fetchone() is not None
 
 
 # CREATE
@@ -167,7 +217,7 @@ def crear_producto():
     if problema:
         return error(400, problema)
     db = get_db()
-    if db.execute("SELECT 1 FROM categorias WHERE id = ?", (datos["categoria_id"],)).fetchone() is None:
+    if not categoria_existe(db, datos["categoria_id"]):
         return error(404, "La categoria indicada no existe")
     cur = db.execute(
         "INSERT INTO productos (nombre, marca, imagen, precio, existencias, presentacion, categoria_id) "
@@ -213,6 +263,8 @@ def actualizar_producto(prod_id):
     cambios = {c: datos[c] for c in CAMPOS_PRODUCTO if c in datos}
     if not cambios:
         return error(400, "No se envio ningun campo para actualizar")
+    if "categoria_id" in cambios and not categoria_existe(db, cambios["categoria_id"]):
+        return error(404, "La categoria indicada no existe")
     asignaciones = ", ".join(f"{c} = ?" for c in cambios)
     db.execute(f"UPDATE productos SET {asignaciones} WHERE id = ?", (*cambios.values(), prod_id))
     db.commit()
@@ -263,7 +315,7 @@ def agregar_al_carrito():
     datos = request.get_json(silent=True) or {}
     prod_id = datos.get("producto_id")
     cantidad = datos.get("cantidad")
-    if not isinstance(prod_id, int) or not isinstance(cantidad, int) or cantidad <= 0:
+    if not es_entero(prod_id) or not es_entero(cantidad) or cantidad <= 0:
         return error(400, "Se requieren producto_id y cantidad enteros (cantidad > 0)")
     db = get_db()
     prod = db.execute("SELECT * FROM productos WHERE id = ?", (prod_id,)).fetchone()
@@ -289,7 +341,7 @@ def agregar_al_carrito():
 def cambiar_cantidad(prod_id):
     datos = request.get_json(silent=True) or {}
     cantidad = datos.get("cantidad")
-    if not isinstance(cantidad, int) or cantidad <= 0:
+    if not es_entero(cantidad) or cantidad <= 0:
         return error(400, "La cantidad debe ser un entero mayor que cero")
     db = get_db()
     if db.execute(
@@ -418,6 +470,14 @@ def modificar_pedido(pedido_id):
     nuevos = datos.get("articulos")
     if not isinstance(nuevos, list) or not nuevos:
         return error(400, "Se requiere una lista 'articulos' con producto_id y cantidad")
+    # validar la forma de cada articulo antes de tocar el inventario
+    vistos = set()
+    for art in nuevos:
+        if not isinstance(art, dict) or not es_entero(art.get("producto_id")) or not es_entero(art.get("cantidad")):
+            return error(400, "Cada articulo debe ser un objeto con producto_id y cantidad enteros")
+        if art["producto_id"] in vistos:
+            return error(400, f"El producto {art['producto_id']} esta repetido; indique una sola linea con la cantidad total")
+        vistos.add(art["producto_id"])
     # devolver al inventario lo apartado por el pedido anterior
     anteriores = db.execute("SELECT producto_id, cantidad FROM pedido_detalle WHERE pedido_id = ?", (pedido_id,)).fetchall()
     for a in anteriores:
