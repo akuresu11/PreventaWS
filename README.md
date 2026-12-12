@@ -60,6 +60,8 @@ python app.py
 
 Todas las rutas, salvo `/` y `/auth/login`, requieren la cabecera `Authorization: Bearer <token>`.
 
+El contrato completo del servicio (esquemas, ejemplos y códigos de respuesta) está en [`openapi.yaml`](openapi.yaml). Para verlo de forma interactiva, pega su contenido en [editor.swagger.io](https://editor.swagger.io).
+
 ## Pruebas
 
 ### Pruebas automáticas
