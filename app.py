@@ -6,18 +6,21 @@ Proyecto integrador, etapa 3 - Tecnologia de Construccion de Servicios Web
 Lenguaje: Python 3 + Flask | Base de datos: SQLite | Formato: JSON | Auth: JWT
 """
 import datetime
+import os
 import sqlite3
 from functools import wraps
 
 import jwt
 from flask import Flask, g, jsonify, request
+from werkzeug.security import check_password_hash
 
 app = Flask(__name__)
-app.config["SECRET_KEY"] = "cambiar-esta-clave-en-produccion"
-app.config["JSON_AS_ASCII"] = False
+# La clave y la ruta de la base se leen de variables de entorno; los valores
+# por defecto solo sirven para desarrollo local.
+app.config["SECRET_KEY"] = os.environ.get("PREVENTA_SECRET_KEY", "clave-solo-para-desarrollo-local")
+app.config["DATABASE"] = os.environ.get("PREVENTA_DB", "preventa.db")
 app.json.ensure_ascii = False
 app.json.sort_keys = False
-DATABASE = "preventa.db"
 
 
 # ----------------------------------------------------------------------
@@ -25,7 +28,7 @@ DATABASE = "preventa.db"
 # ----------------------------------------------------------------------
 def get_db():
     if "db" not in g:
-        g.db = sqlite3.connect(DATABASE)
+        g.db = sqlite3.connect(app.config["DATABASE"])
         g.db.row_factory = sqlite3.Row
         g.db.execute("PRAGMA foreign_keys = ON")
     return g.db
@@ -96,10 +99,9 @@ def login():
     password = datos.get("password")
     if not usuario or not password:
         return error(400, "Se requieren usuario y password")
-    cliente = get_db().execute(
-        "SELECT * FROM clientes WHERE usuario = ? AND password = ?", (usuario, password)
-    ).fetchone()
-    if cliente is None:
+    cliente = get_db().execute("SELECT * FROM clientes WHERE usuario = ?", (usuario,)).fetchone()
+    # la contrasena se compara contra su hash; nunca se guarda en texto plano
+    if cliente is None or not check_password_hash(cliente["password"], str(password)):
         return error(401, "Credenciales incorrectas")
     token = jwt.encode(
         {
@@ -464,5 +466,7 @@ def cancelar_pedido(pedido_id):
 
 
 if __name__ == "__main__":
-    # host 0.0.0.0 permite que otros equipos de la red LAN consuman el servicio
-    app.run(host="0.0.0.0", port=5000, debug=True)
+    # host 0.0.0.0 permite que otros equipos de la red LAN (p. ej. el telefono Android)
+    # consuman el servicio. El modo debug queda apagado salvo que se pida con
+    # FLASK_DEBUG=1, porque expone el depurador interactivo a toda la red.
+    app.run(host="0.0.0.0", port=5000, debug=os.environ.get("FLASK_DEBUG") == "1")
