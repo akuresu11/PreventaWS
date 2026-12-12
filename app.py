@@ -188,7 +188,7 @@ def productos_por_categoria(cat_id):
     if db.execute("SELECT 1 FROM categorias WHERE id = ?", (cat_id,)).fetchone() is None:
         return error(404, "La categoria no existe")
     filas = db.execute("SELECT * FROM productos WHERE categoria_id = ?", (cat_id,)).fetchall()
-    return jsonify([dict(f) for f in filas])
+    return jsonify([producto_json(f) for f in filas])
 
 
 CAMPOS_PRODUCTO = ["nombre", "marca", "imagen", "precio", "existencias", "presentacion", "categoria_id"]
@@ -211,6 +211,23 @@ def validar_producto(datos, parcial=False):
     if "categoria_id" in datos and not es_entero(datos["categoria_id"]):
         return "El campo categoria_id debe ser un entero"
     return None
+
+
+def producto_json(row):
+    """Producto con la URL completa de su imagen, lista para que la app Android la cargue.
+
+    Las imagenes viven en static/ (p. ej. static/img/arroz.jpg) y Flask las sirve en
+    /static/<ruta>. Si el campo imagen ya es una URL absoluta, se respeta tal cual.
+    """
+    prod = dict(row)
+    imagen = prod.get("imagen")
+    if not imagen:
+        prod["imagen_url"] = None
+    elif imagen.startswith(("http://", "https://")):
+        prod["imagen_url"] = imagen
+    else:
+        prod["imagen_url"] = request.host_url + "static/" + imagen.lstrip("/")
+    return prod
 
 
 def categoria_existe(db, cat_id):
@@ -238,7 +255,7 @@ def crear_producto():
     )
     db.commit()
     nuevo = db.execute("SELECT * FROM productos WHERE id = ?", (cur.lastrowid,)).fetchone()
-    return jsonify(dict(nuevo)), 201
+    return jsonify(producto_json(nuevo)), 201
 
 
 # READ (lista y detalle)
@@ -246,7 +263,7 @@ def crear_producto():
 @token_requerido
 def listar_productos():
     filas = get_db().execute("SELECT * FROM productos ORDER BY id").fetchall()
-    return jsonify([dict(f) for f in filas])
+    return jsonify([producto_json(f) for f in filas])
 
 
 @app.get("/productos/<int:prod_id>")
@@ -255,7 +272,7 @@ def detalle_producto(prod_id):
     prod = get_db().execute("SELECT * FROM productos WHERE id = ?", (prod_id,)).fetchone()
     if prod is None:
         return error(404, "El producto no existe")
-    return jsonify(dict(prod))
+    return jsonify(producto_json(prod))
 
 
 # UPDATE
@@ -281,7 +298,7 @@ def actualizar_producto(prod_id):
     db.execute(f"UPDATE productos SET {asignaciones} WHERE id = ?", (*cambios.values(), prod_id))
     db.commit()
     prod = db.execute("SELECT * FROM productos WHERE id = ?", (prod_id,)).fetchone()
-    return jsonify(dict(prod))
+    return jsonify(producto_json(prod))
 
 
 # DELETE
